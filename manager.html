@@ -550,7 +550,8 @@
         // 全域變數
         let commands = Array.isArray(window.CMD_COMMANDS) ? window.CMD_COMMANDS.map(item => ({ ...item })) : [];
         let currentEditIndex = -1;
-        let fileHandle = null;
+        let dirHandle = null;               // 記住的專案資料夾
+        const DIR_KEY = 'projectDirHandle'; // 舊版記住的是單一檔案（commandsFileHandle），可能指向錯誤位置，已不再使用
 
         // 次要排序（與 index.html 相同）：指令內容由短到長，長度相同時依標題
         // 畫面上的主要排序為卡片高度，見 sortCardsByHeight；commands.js 存檔順序仍依此規則
@@ -568,9 +569,10 @@
 
         async function restoreSavedFileHandle() {
             try {
-                const saved = await getHandleFromDB('commandsFileHandle');
-                if (saved && saved.name === 'commands.js') {
-                    fileHandle = saved;
+                await deleteHandleFromDB('commandsFileHandle');   // 清除舊版記錄
+                const saved = await getHandleFromDB(DIR_KEY);
+                if (saved && saved.kind === 'directory') {
+                    dirHandle = saved;
                 }
             } catch (error) {
                 console.warn('無法還原已記住的檔案位置：', error);
@@ -861,43 +863,27 @@
                 return;
             }
             const source = 'window.CMD_COMMANDS = ' + JSON.stringify(commands, null, 2) + ';\n';
-            console.info('[儲存] 開始', {
-                指令數: commands.length,
-                已記住檔案: fileHandle ? fileHandle.name : null,
-                支援選檔視窗: 'showSaveFilePicker' in window,
-                安全環境: window.isSecureContext,
-                網址: location.href
-            });
-            showToast('儲存中…');
-            // 瀏覽器權限提示或檔案視窗若卡住（例如被擋在其他視窗後面），5 秒後主動提醒
-            const waitTimer = setTimeout(() => {
-                console.warn('[儲存] 等待超過 5 秒，瀏覽器可能正在等待權限提示或檔案選擇視窗');
-                showToast('仍在等待瀏覽器：請查看網址列附近的權限提示，或檔案選擇視窗是否被擋住。', 'error');
-            }, 5000);
             try {
-                if (fileHandle) {
+                // 記住的是「專案資料夾」，每次都寫入該資料夾內的 commands.js（與 index.html 讀取的是同一份）
+                if (dirHandle) {
                     try {
-                        await writeToHandle(fileHandle, source);
-                        showToast('已儲存 commands.js', 'success');
+                        await writeToDir(dirHandle, source);
+                        showToast(`已儲存 ${dirHandle.name}\\commands.js`, 'success');
                         return;
                     } catch (error) {
-                        // 已記住的檔案位置失效（資料夾搬移、檔案被刪除、權限被撤銷）：清除後改走重新選檔
-                        console.error('[儲存] 已記住的檔案無法寫入，改為重新選擇：', error.name, error.message, error);
-                        fileHandle = null;
-                        await deleteHandleFromDB('commandsFileHandle');
+                        // 已記住的資料夾失效（搬移、刪除、權限被撤銷）：清除後改為重新選擇
+                        console.error('[儲存] 已記住的資料夾無法寫入，改為重新選擇：', error.name, error.message, error);
+                        dirHandle = null;
+                        await deleteHandleFromDB(DIR_KEY);
                     }
                 }
-                if ('showSaveFilePicker' in window) {
-                    const handle = await window.showSaveFilePicker({
-                        id: 'windows_cmd_commands', suggestedName: 'commands.js',
-                        types: [{ description: 'JavaScript 檔案', accept: { 'text/javascript': ['.js'] } }]
-                    });
-                    fileHandle = handle;
-                    await saveHandleToDB('commandsFileHandle', handle);
-                    const writable = await handle.createWritable();
-                    await writable.write(source);
-                    await writable.close();
-                    showToast('已儲存 commands.js', 'success');
+                if ('showDirectoryPicker' in window) {
+                    showToast('請選擇專案資料夾（含 manager.html、index.html 的那一層）');
+                    const dir = await window.showDirectoryPicker({ id: 'windows_cmd_project', mode: 'readwrite' });
+                    await writeToDir(dir, source);
+                    dirHandle = dir;
+                    await saveHandleToDB(DIR_KEY, dir);
+                    showToast(`已儲存 ${dir.name}\\commands.js`, 'success');
                     return;
                 }
                 const blob = new Blob([source], { type: 'text/javascript;charset=utf-8' });
@@ -907,36 +893,41 @@
                 setTimeout(() => URL.revokeObjectURL(url), 2000);
                 showToast('已下載 commands.js，請放回網站資料夾覆蓋原檔。', 'success');
             } catch (error) {
-                if (error.name === 'AbortError') {
-                    console.info('[儲存] 已取消選擇檔案');
-                    showToast('已取消儲存（尚未寫入）', 'error');
-                    return;
-                }
+                if (error.name === 'AbortError') return;
                 console.error('[儲存] 失敗：', error.name, error.message, error);
                 // 舊位置逾時後已清除；瀏覽器要求新的點擊才能開檔案視窗時，請使用者再按一次
                 const hint = error.name === 'SecurityError' ? '（已清除舊的儲存位置，請再按一次儲存）' : '';
                 showToast(`儲存失敗：${error.name}：${error.message}${hint}`, 'error');
-            } finally {
-                clearTimeout(waitTimer);
             }
         }
 
-        // 寫入已取得的檔案控制代碼（必要時先要求寫入權限）
-        async function writeToHandle(handle, source) {
-            // 已記住的舊位置若失效，瀏覽器有時不會報錯而是一直不回應，所以每一步都設逾時
-            if (handle.queryPermission) {
-                const state = await withTimeout(handle.queryPermission({ mode: 'readwrite' }), 3000, 'queryPermission');
-                console.info('[儲存] queryPermission =', state);
-                if (state !== 'granted') {
-                    const permission = await withTimeout(handle.requestPermission({ mode: 'readwrite' }), 10000, 'requestPermission');
-                    console.info('[儲存] requestPermission =', permission);
-                    if (permission !== 'granted') throw new Error('未取得寫入權限');
+        // 寫入專案資料夾內的 commands.js；資料夾內沒有 manager.html 視為選錯資料夾，不寫入
+        async function writeToDir(dir, source) {
+            await ensurePermission(dir);
+            try {
+                await withTimeout(dir.getFileHandle('manager.html'), 5000, 'getFileHandle');
+            } catch (error) {
+                if (error.name === 'NotFoundError') {
+                    const e = new Error(`「${dir.name}」不是專案資料夾（找不到 manager.html），未寫入`);
+                    e.name = 'WrongFolder';
+                    throw e;
                 }
+                throw error;
             }
-            const writable = await withTimeout(handle.createWritable(), 5000, 'createWritable');
+            const file = await dir.getFileHandle('commands.js', { create: true });
+            const writable = await withTimeout(file.createWritable(), 5000, 'createWritable');
             await writable.write(source);
             await writable.close();
-            console.info('[儲存] 寫入完成：', handle.name);
+        }
+
+        // 確認讀寫權限；已記住的位置失效時瀏覽器可能一直不回應，所以設逾時
+        async function ensurePermission(handle) {
+            if (!handle.queryPermission) return;
+            const state = await withTimeout(handle.queryPermission({ mode: 'readwrite' }), 3000, 'queryPermission');
+            if (state !== 'granted') {
+                const permission = await withTimeout(handle.requestPermission({ mode: 'readwrite' }), 10000, 'requestPermission');
+                if (permission !== 'granted') throw new Error('未取得寫入權限');
+            }
         }
 
         // 逾時保護：超過指定毫秒沒有結果就丟出 TimeoutError
