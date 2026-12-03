@@ -1,5 +1,10 @@
 window.CMD_COMMANDS = [
   {
+    "title": "主機板型號查詢",
+    "code": "msinfo32",
+    "tags": []
+  },
+  {
     "title": "印表機PORT_UI",
     "code": "printui /s /t1",
     "tags": [
