@@ -333,5 +333,12 @@ window.CMD_COMMANDS = [
     "tags": [
       "程式"
     ]
+  },
+  {
+    "title": "自動抓169.X.X.X",
+    "code": "pktmon stop | Out-Null\npktmon filter remove | Out-Null\npktmon filter add ARP -d ARP | Out-Null\n$me = (Get-NetIPAddress -AddressFamily IPv4).IPAddress\n$seen = @{}\npktmon start --capture --pkt-size 0 --log-mode real-time | ForEach-Object {\n    $ip = $null\n    if ($_ -match 'who-has ([\\d.]+).*?tell ([\\d.]+)') {\n        $ip = if ($Matches[2] -eq '0.0.0.0') { $Matches[1] } else { $Matches[2] }\n    } elseif ($_ -match '([\\d.]+) is-at') {\n        $ip = $Matches[1]\n    }\n    if ($ip -like '169.254.*' -and $ip -notin $me -and -not $seen[$ip]) {\n        $seen[$ip] = $true\n        $mac = if ($_ -match '((?:[0-9A-F]{2}[-:]){5}[0-9A-F]{2}) >') { $Matches[1] } else { '未知' }\n        Write-Host \"[資訊] $ip  $mac\"\n    }\n}",
+    "tags": [
+      "網路"
+    ]
   }
 ];
